@@ -139,33 +139,40 @@ async def _run_wrapper_setup_flow(c: Client, msg: Message):
 
         pending_2fa_future = None  # type: asyncio.Future | None
         buffer = ""
-        while True:
-            chunk = await proc.stdout.read(1024)
-            if not chunk:
-                break
-            text = chunk.decode(errors='ignore')
-            buffer += text
-            # Detect 2FA prompt in output
-            if "2FA" in text or "2fa" in text or "2FA code" in text:
-                if not pending_2fa_future:
-                    pending_2fa_future = asyncio.get_event_loop().create_future()
-                    await conversation_state.update(user_id, stage="apple_setup_need_2fa", _pending_2fa=pending_2fa_future)
-                    await send_message(msg, "Please send your 2FA code.")
-                    # Wait for user to respond, with timeout
-                    try:
-                        code = await asyncio.wait_for(pending_2fa_future, timeout=180)
-                    except asyncio.TimeoutError:
-                        await send_message(msg, "2FA timed out. Cancelling setup.")
+        try:
+            while True:
+                chunk = await proc.stdout.read(1024)
+                if not chunk:
+                    break
+                text = chunk.decode(errors='ignore')
+                buffer += text
+                # Detect 2FA prompt in output
+                if "2FA" in text or "2fa" in text or "2FA code" in text:
+                    if not pending_2fa_future:
+                        pending_2fa_future = asyncio.get_event_loop().create_future()
+                        await conversation_state.update(user_id, stage="apple_setup_need_2fa", _pending_2fa=pending_2fa_future)
+                        await send_message(msg, "Please send your 2FA code.")
+                        # Wait for user to respond, with timeout
                         try:
-                            proc.kill()
-                        except Exception:
-                            pass
-                        await conversation_state.clear(user_id)
-                        return
-                    # Write code to process stdin with newline
-                    if proc.stdin is not None:
-                        proc.stdin.write((code + "\n").encode())
-                        await proc.stdin.drain()
+                            code = await asyncio.wait_for(pending_2fa_future, timeout=180)
+                        except asyncio.TimeoutError:
+                            await send_message(msg, "2FA timed out. Cancelling setup.")
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
+                            await conversation_state.clear(user_id)
+                            return
+                        # Write code to process stdin with newline
+                        if proc.stdin is not None:
+                            proc.stdin.write((code + "\n").encode())
+                            await proc.stdin.drain()
+        except asyncio.CancelledError:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            raise
 
         rc = await proc.wait()
         if rc == 0:
